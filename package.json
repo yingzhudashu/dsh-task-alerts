@@ -1,6 +1,6 @@
 {
   "name": "@local/task-alerts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Desktop notifications and a chime for finished tasks and requests that need you",
   "type": "module",

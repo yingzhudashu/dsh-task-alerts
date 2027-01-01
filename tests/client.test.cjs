@@ -451,15 +451,15 @@ test('a failed background task gets its own title and lower chime', async () => 
   }
 });
 
-test('chime gain is 50 percent louder than the original levels', async () => {
-  // Original peaks were 0.14 (completion), 0.13 (failure), and 0.12 (attention); +0.5x gives these values.
+test('chime gain is 2.25x the original levels after two 50 percent boosts', async () => {
+  // Original peaks were 0.14 (completion), 0.13 (failure), and 0.12 (attention); two +50% boosts give these values.
   const completion = new Harness();
   try {
     completion.runWarmup();
     completion.publish({ s1: { running: true } });
     completion.publish({ s1: { running: false, completionUnread: true } });
     await wait(450);
-    assert.deepEqual(completion.gainPeaks(), [0.21, 0.21]);
+    assert.deepEqual(completion.gainPeaks(), [0.315, 0.315]);
   } finally {
     completion.teardown();
   }
@@ -470,7 +470,7 @@ test('chime gain is 50 percent louder than the original levels', async () => {
     failure.publish({ s1: { running: true } });
     failure.publish({ s1: { running: false, completionUnread: true, completionFailed: true } });
     await wait(450);
-    assert.deepEqual(failure.gainPeaks(), [0.195, 0.195]);
+    assert.deepEqual(failure.gainPeaks(), [0.2925, 0.2925]);
   } finally {
     failure.teardown();
   }
@@ -479,7 +479,7 @@ test('chime gain is 50 percent louder than the original levels', async () => {
   try {
     const result = await attention.sendTest();
     assert.equal(result.sound, true);
-    assert.deepEqual(attention.gainPeaks(), [0.18, 0.18, 0.18]);
+    assert.deepEqual(attention.gainPeaks(), [0.27, 0.27, 0.27]);
   } finally {
     attention.teardown();
   }

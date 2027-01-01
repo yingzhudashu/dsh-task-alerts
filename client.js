@@ -61,18 +61,18 @@ window.__ModuleLoader__.load({
       rowTestFailed: '未能发送系统通知。请检查 Windows 通知设置，并确认已允许 DeepSeek Harness 发送通知后重试。',
     };
 
-    // Peaks are 1.5x the original 0.14 / 0.13 / 0.12, making every chime 50% louder.
+    // Peaks are 2.25x the original 0.14 / 0.13 / 0.12: two successive 50% boosts.
     const CHIMES = {
       completion: {
-        peak: 0.21,
+        peak: 0.315,
         notes: [[659.25, 0, 0.24], [880, 0.13, 0.36]],
       },
       failure: {
-        peak: 0.195,
+        peak: 0.2925,
         notes: [[392, 0, 0.28], [311.13, 0.17, 0.42]],
       },
       attention: {
-        peak: 0.18,
+        peak: 0.27,
         notes: [[880, 0, 0.22], [880, 0.16, 0.22], [1046.5, 0.32, 0.36]],
       },
     };
