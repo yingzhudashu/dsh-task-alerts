@@ -1,0 +1,3 @@
+- insert:
+    - id: task-alerts
+      name: '@local/task-alerts'
