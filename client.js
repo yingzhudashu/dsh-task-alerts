@@ -8,6 +8,9 @@ window.__ModuleLoader__.load({
     const COMPLETION_SETTLE_MS = 350;
     const AUDIO_RESUME_WAIT_MS = 180;
     const MAX_SESSION_TITLE = 80;
+    const BADGE_ROUTE = '/task-alerts/badge';
+    const BADGE_DEBOUNCE_MS = 150;
+    const BADGE_RETRY_MS = 2000;
 
     const en = {
       untitled: 'Untitled session',
@@ -27,12 +30,13 @@ window.__ModuleLoader__.load({
       testTitle: 'Desktop alert test',
       testBody: 'If you can see this notification and hear the chime, desktop alerts are working.',
       rowTitle: 'Desktop task alerts',
-      rowDescription: 'When DeepSeek Harness is in the background, show a notification and play a chime when a task ends, fails, or needs your approval or answer.',
+      rowDescription: 'When DeepSeek Harness is in the background, show a notification and play a chime when a task ends, fails, or needs your approval or answer, and show the number of sessions needing attention on the taskbar.',
       rowTest: 'Send test alert',
       rowTesting: 'Sending…',
       rowTestSent: 'Test alert sent. Check the notification at the bottom right. If you do not hear a sound, check system volume and notification sound settings.',
       rowTestNoSound: 'Test notification sent, but the chime was blocked. Click once inside the window to enable sound, then try again; also check system volume and notification sound settings.',
       rowTestFailed: 'Could not send a system notification. Check your Windows notification settings, allow notifications for DeepSeek Harness, then try again.',
+      badgeDescription: 'task(s) need attention',
     };
 
     const zh = {
@@ -53,27 +57,45 @@ window.__ModuleLoader__.load({
       testTitle: '桌面提醒测试',
       testBody: '如果你看到这条通知并听到了提示音，说明桌面提醒工作正常。',
       rowTitle: '桌面任务提醒',
-      rowDescription: 'DSH 窗口不在前台时，在任务结束、失败或等待你批准、回答、审阅时发送系统通知并播放提示音。',
+      rowDescription: 'DSH 窗口不在前台时，在任务结束、失败或等待你批准、回答、审阅时发送系统通知并播放提示音，并在任务栏显示需要处理的会话数。',
       rowTest: '发送测试提醒',
       rowTesting: '发送中…',
       rowTestSent: '已发送测试提醒，请查看右下角通知。若没有听到声音，请检查系统音量和通知声音设置。',
       rowTestNoSound: '测试通知已发送，但提示音被浏览器阻止。请先在窗口内点击一次以启用声音，再重试；同时检查系统音量和通知声音设置。',
       rowTestFailed: '未能发送系统通知。请检查 Windows 通知设置，并确认已允许 DeepSeek Harness 发送通知后重试。',
+      badgeDescription: '个会话需要处理',
     };
 
-    // Peaks are 2.25x the original 0.14 / 0.13 / 0.12: two successive 50% boosts.
+    // Each chime is a short melody with a bright triangle fundamental, an octave harmonic,
+    // a quick upward pitch glide, and different peaks per note so the volume rises and falls.
     const CHIMES = {
       completion: {
-        peak: 0.315,
-        notes: [[659.25, 0, 0.24], [880, 0.13, 0.36]],
+        harmonic: 0.18,
+        glide: 0.88,
+        notes: [
+          { freq: 783.99, at: 0, dur: 0.22, peak: 0.28, wave: 'triangle' },
+          { freq: 1046.5, at: 0.12, dur: 0.24, peak: 0.34, wave: 'triangle' },
+          { freq: 1318.51, at: 0.24, dur: 0.26, peak: 0.4, wave: 'triangle' },
+          { freq: 1567.98, at: 0.36, dur: 0.44, peak: 0.46, wave: 'triangle' },
+        ],
       },
       failure: {
-        peak: 0.2925,
-        notes: [[392, 0, 0.28], [311.13, 0.17, 0.42]],
+        harmonic: 0.16,
+        glide: 0.9,
+        notes: [
+          { freq: 659.25, at: 0, dur: 0.24, peak: 0.38, wave: 'triangle' },
+          { freq: 523.25, at: 0.16, dur: 0.28, peak: 0.34, wave: 'triangle' },
+          { freq: 392, at: 0.34, dur: 0.52, peak: 0.44, wave: 'triangle' },
+        ],
       },
       attention: {
-        peak: 0.27,
-        notes: [[880, 0, 0.22], [880, 0.16, 0.22], [1046.5, 0.32, 0.36]],
+        harmonic: 0.2,
+        glide: 0.88,
+        notes: [
+          { freq: 880, at: 0, dur: 0.16, peak: 0.32, wave: 'triangle' },
+          { freq: 1108.73, at: 0.14, dur: 0.16, peak: 0.38, wave: 'triangle' },
+          { freq: 1318.51, at: 0.28, dur: 0.4, peak: 0.46, wave: 'triangle' },
+        ],
       },
     };
 
@@ -198,6 +220,11 @@ window.__ModuleLoader__.load({
         let audioContext;
         let audioUnavailable = false;
         let disposed = false;
+        let badgeTimer;
+        let badgeRetryTimer;
+        let badgeInFlight = false;
+        let badgeQueued = false;
+        let lastBadgeKey;
 
         function t(key) {
           return ctx.locale.bind(NS)(key);
@@ -319,18 +346,32 @@ window.__ModuleLoader__.load({
           try {
             const pattern = CHIMES[kind] || CHIMES.attention;
             const base = audio.currentTime + 0.03;
-            for (const [frequency, offset, duration] of pattern.notes) {
-              const start = base + offset;
-              const oscillator = audio.createOscillator();
-              const gain = audio.createGain();
-              oscillator.type = 'sine';
-              oscillator.frequency.setValueAtTime(frequency, start);
-              gain.gain.setValueAtTime(0.0001, start);
-              gain.gain.exponentialRampToValueAtTime(pattern.peak, start + 0.015);
-              gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-              oscillator.connect(gain).connect(audio.destination);
-              oscillator.start(start);
-              oscillator.stop(start + duration + 0.05);
+            for (const note of pattern.notes) {
+              const start = base + note.at;
+              const layers = [
+                { wave: note.wave || 'triangle', mult: 1, level: 1 },
+                { wave: 'sine', mult: 2, level: pattern.harmonic },
+              ];
+              for (const layer of layers) {
+                if (!(layer.level > 0)) continue;
+                const target = note.freq * layer.mult;
+                const oscillator = audio.createOscillator();
+                const gain = audio.createGain();
+                oscillator.type = layer.wave;
+                if (pattern.glide !== undefined && pattern.glide !== 1) {
+                  oscillator.frequency.setValueAtTime(target * pattern.glide, start);
+                  oscillator.frequency.exponentialRampToValueAtTime(target, start + 0.06);
+                } else {
+                  oscillator.frequency.setValueAtTime(target, start);
+                }
+                const peak = note.peak * layer.level;
+                gain.gain.setValueAtTime(0.0001, start);
+                gain.gain.exponentialRampToValueAtTime(peak, start + 0.015);
+                gain.gain.exponentialRampToValueAtTime(0.0001, start + note.dur);
+                oscillator.connect(gain).connect(audio.destination);
+                oscillator.start(start);
+                oscillator.stop(start + note.dur + 0.05);
+              }
             }
             return true;
           } catch (error) {
@@ -420,6 +461,78 @@ window.__ModuleLoader__.load({
           return { shown: result.shown, sound: result.sound };
         }
 
+        function attentionCount() {
+          let count = 0;
+          for (const state of status.getSnapshot().values()) {
+            if (state.pendingInteraction !== undefined || state.completionUnread === true) count += 1;
+          }
+          return count;
+        }
+
+        function clearBadgeTimers() {
+          if (badgeTimer !== undefined) {
+            window.clearTimeout(badgeTimer);
+            badgeTimer = undefined;
+          }
+          if (badgeRetryTimer !== undefined) {
+            window.clearTimeout(badgeRetryTimer);
+            badgeRetryTimer = undefined;
+          }
+        }
+
+        function scheduleBadgeSync(delay = BADGE_DEBOUNCE_MS) {
+          if (disposed || badgeTimer !== undefined) return;
+          badgeTimer = window.setTimeout(() => {
+            badgeTimer = undefined;
+            void syncBadge();
+          }, delay);
+        }
+
+        async function syncBadge() {
+          if (disposed) return;
+          if (badgeInFlight) {
+            badgeQueued = true;
+            return;
+          }
+          const count = attentionCount();
+          const description = count > 0 ? `${count} ${t('badgeDescription')}` : '';
+          const key = `${count}|${description}`;
+          if (key === lastBadgeKey) return;
+          const fetchImpl = window.fetch;
+          if (typeof fetchImpl !== 'function') return;
+          badgeInFlight = true;
+          try {
+            const response = await fetchImpl(BADGE_ROUTE, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ count, description }),
+              credentials: 'same-origin',
+            });
+            if (response === undefined || response.ok !== true) {
+              throw new Error(`HTTP ${response === undefined ? 'unavailable' : response.status}`);
+            }
+            lastBadgeKey = key;
+            if (badgeRetryTimer !== undefined) {
+              window.clearTimeout(badgeRetryTimer);
+              badgeRetryTimer = undefined;
+            }
+          } catch (error) {
+            lastBadgeKey = undefined;
+            if (count > 0 && badgeRetryTimer === undefined && !disposed) {
+              badgeRetryTimer = window.setTimeout(() => {
+                badgeRetryTimer = undefined;
+                scheduleBadgeSync(0);
+              }, BADGE_RETRY_MS);
+            }
+          } finally {
+            badgeInFlight = false;
+            if (badgeQueued && !disposed) {
+              badgeQueued = false;
+              scheduleBadgeSync(0);
+            }
+          }
+        }
+
         ctx.effect(() => {
           let previous = new Map();
           let stabilized = false;
@@ -437,6 +550,7 @@ window.__ModuleLoader__.load({
           };
 
           const onChange = () => {
+            scheduleBadgeSync();
             const snapshot = status.getSnapshot();
             if (!stabilized) {
               seed();
@@ -483,19 +597,25 @@ window.__ModuleLoader__.load({
           window.addEventListener('pointerdown', unlockAudio, true);
           window.addEventListener('keydown', unlockAudio, true);
           const unsubscribe = status.subscribe(onChange);
+          const unsubscribeLocale = ctx.locale.subscribe(() => { scheduleBadgeSync(); });
           seed();
+          scheduleBadgeSync();
           warmupTimer = window.setTimeout(() => {
             warmupTimer = undefined;
             seed();
             stabilized = true;
+            scheduleBadgeSync();
           }, WARMUP_MS);
 
           return () => {
             disposed = true;
+            clearBadgeTimers();
+            badgeQueued = false;
             if (warmupTimer !== undefined) window.clearTimeout(warmupTimer);
             for (const timer of completionTimers.values()) window.clearTimeout(timer);
             completionTimers.clear();
             unsubscribe();
+            unsubscribeLocale();
             removeUnlockListeners();
             for (const notification of activeNotifications) {
               try {

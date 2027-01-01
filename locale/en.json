@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Desktop task alerts",
-    "description": "Sends a desktop notification and plays a chime when a task finishes or fails, or when approval, an answer, or plan review is needed while DeepSeek Harness is in the background. Use \"Send test alert\" in Settings → General → Notifications to test it. Reads only local session state; alerts require DSH to stay running and follow system notification and sound settings."
+    "description": "Sends a desktop notification, plays a dynamic multi-note chime, and shows a Windows taskbar badge count when a task finishes or fails, or when approval, an answer, or plan review is needed while DeepSeek Harness is in the background. Use \"Send test alert\" in Settings → General → Notifications to test it. Reads only local session state; alerts require DSH to stay running and follow system notification and sound settings."
   }
 }

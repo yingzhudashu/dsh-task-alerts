@@ -3,11 +3,19 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const clientSource = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function assertCloseArray(actual, expected, epsilon = 0.01) {
+  assert.equal(actual.length, expected.length, `length ${actual.length} != ${expected.length}`);
+  for (let i = 0; i < expected.length; i++) {
+    assert.ok(Math.abs(actual[i] - expected[i]) <= epsilon, `index ${i}: ${actual[i]} != ${expected[i]}`);
+  }
+}
 
 function statusValue(value = {}) {
   return {
@@ -46,6 +54,8 @@ class Harness {
     this.focusCalls = 0;
     this.permissionRequests = 0;
     this.openedSessions = [];
+    this.fetchCalls = [];
+    this.localeSubscribers = new Set();
 
     const harness = this;
     this.status = {
@@ -88,6 +98,7 @@ class Harness {
       createOscillator() {
         const note = {
           frequency: undefined,
+          frequencyEnd: undefined,
           type: undefined,
           startedAt: undefined,
           stoppedAt: undefined,
@@ -98,6 +109,7 @@ class Harness {
           set type(value) { note.type = value; },
           frequency: {
             setValueAtTime(value) { note.frequency = value; },
+            exponentialRampToValueAtTime(value) { note.frequencyEnd = value; },
           },
           connect(destination) { return destination; },
           start(time) { note.startedAt = time; },
@@ -145,6 +157,11 @@ class Harness {
 
     const fakeWindow = {
       focus() { harness.focusCalls += 1; },
+      fetch(url, init) {
+        harness.fetchCalls.push({ url, init });
+        if (options.fetch === 'fail') return Promise.resolve({ ok: false, status: 404 });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+      },
       addEventListener(type, listener) {
         if (!harness.windowListeners.has(type)) harness.windowListeners.set(type, new Set());
         harness.windowListeners.get(type).add(listener);
@@ -207,6 +224,10 @@ class Harness {
           const dictionary = dictionaries[harness.language] || dictionaries.en || {};
           return dictionary[key] === undefined ? key : dictionary[key];
         };
+      },
+      subscribe(listener) {
+        harness.localeSubscribers.add(listener);
+        return () => { harness.localeSubscribers.delete(listener); };
       },
     };
     const ctx = {
@@ -275,6 +296,24 @@ class Harness {
     return this.audioInstances.flatMap(audio => audio.notes);
   }
 
+  mainNotes() {
+    return this.notes().filter(note => note.type === 'triangle');
+  }
+
+  harmonicNotes() {
+    return this.notes().filter(note => note.type === 'sine');
+  }
+
+  badgeCalls() {
+    return this.fetchCalls.filter(call => call.url === '/task-alerts/badge');
+  }
+
+  lastBadgePayload() {
+    const calls = this.badgeCalls();
+    if (calls.length === 0) return undefined;
+    return JSON.parse(calls[calls.length - 1].init.body);
+  }
+
   listenerCount() {
     let count = 0;
     for (const listeners of this.windowListeners.values()) count += listeners.size;
@@ -312,11 +351,12 @@ test('manifest and display resources are complete', () => {
   assert.equal(pkg.dsh.client.platform, 'web');
   assert.equal(pkg.dsh.client.immediately, true);
   for (const file of [
-    'index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'README.md',
+    'index.js', 'client.js', 'taskbar-badge.ps1', 'cordis.patch.yml', 'icon.svg', 'README.md',
     'locale/en.json', 'locale/zh.json',
   ]) {
     assert.equal(fs.existsSync(path.join(root, file)), true, `${file} should exist`);
   }
+  assert.ok(pkg.files.includes('taskbar-badge.ps1'), 'the helper script must be packaged');
   const icon = fs.readFileSync(path.join(root, 'icon.svg'), 'utf8');
   assert.ok(Buffer.byteLength(icon) < 256 * 1024, 'icon must stay below the 256 KiB limit');
   assert.match(icon, /^<svg[^>]*width="36"[^>]*height="36"[^>]*viewBox="0 0 36 36"/);
@@ -329,6 +369,21 @@ test('manifest and display resources are complete', () => {
     assert.ok(locale.meta.description.length > 0);
     assert.equal(locale.meta.detail, undefined);
   }
+});
+
+test('host badge payload validation accepts counts and rejects malformed values', async () => {
+  const { normalizeBadgePayload } = await import(pathToFileURL(path.join(root, 'index.js')).href);
+  assert.deepEqual(normalizeBadgePayload({ count: 3, description: '3 个会话需要处理' }), { count: 3, description: '3 个会话需要处理' });
+  assert.deepEqual(normalizeBadgePayload({ count: 0 }), { count: 0, description: '' });
+  assert.equal(normalizeBadgePayload({ count: -1 }), null);
+  assert.equal(normalizeBadgePayload({ count: 1.5 }), null);
+  assert.equal(normalizeBadgePayload({ count: '3' }), null);
+  assert.equal(normalizeBadgePayload({ count: 10000 }), null);
+  assert.equal(normalizeBadgePayload(null), null);
+  assert.equal(normalizeBadgePayload([]), null);
+  const long = normalizeBadgePayload({ count: 2, description: 'a\u0000b'.repeat(100) });
+  assert.equal(long.description.length, 120);
+  assert.ok(!long.description.includes('\u0000'));
 });
 
 test('client module injects the required services and registers a localized test row', () => {
@@ -395,8 +450,9 @@ test('a background completion alerts once, chimes, and opens the session on clic
     harness.publish({ s1: { running: false, completionUnread: true } });
     await wait(450);
     assert.equal(harness.notifications.length, 1);
-    assert.equal(harness.noteCount(), 2);
-    assert.deepEqual(harness.notes().map(note => note.frequency), [659.25, 880]);
+    assert.equal(harness.noteCount(), 8);
+    assertCloseArray(harness.mainNotes().map(note => note.frequencyEnd), [783.99, 1046.5, 1318.51, 1567.98]);
+    assertCloseArray(harness.harmonicNotes().map(note => note.frequencyEnd), [1567.98, 2093, 2637.02, 3135.96]);
     const notification = harness.notifications[0];
     assert.equal(notification.title, '任务已结束');
     assert.match(notification.options.body, /会话：修复登录问题/);
@@ -443,7 +499,9 @@ test('a failed background task gets its own title and lower chime', async () => 
     const notification = harness.notifications[0];
     assert.equal(notification.title, '任务执行失败');
     assert.match(notification.options.body, /任务以错误结束/);
-    assert.deepEqual(harness.notes().map(note => note.frequency), [392, 311.13]);
+    assert.equal(harness.noteCount(), 6);
+    assertCloseArray(harness.mainNotes().map(note => note.frequencyEnd), [659.25, 523.25, 392]);
+    assertCloseArray(harness.harmonicNotes().map(note => note.frequencyEnd), [1318.5, 1046.5, 784]);
     assert.equal(notification.options.silent, true);
     assert.equal(notification.options.tag, 'dsh-task-alerts:s1:failure');
   } finally {
@@ -451,15 +509,17 @@ test('a failed background task gets its own title and lower chime', async () => 
   }
 });
 
-test('chime gain is 2.25x the original levels after two 50 percent boosts', async () => {
-  // Original peaks were 0.14 (completion), 0.13 (failure), and 0.12 (attention); two +50% boosts give these values.
+test('chime melodies have rising or falling pitch, varied peaks, and an octave harmonic', async () => {
   const completion = new Harness();
   try {
     completion.runWarmup();
     completion.publish({ s1: { running: true } });
     completion.publish({ s1: { running: false, completionUnread: true } });
     await wait(450);
-    assert.deepEqual(completion.gainPeaks(), [0.315, 0.315]);
+    assertCloseArray(completion.mainNotes().map(note => note.frequencyEnd), [783.99, 1046.5, 1318.51, 1567.98]);
+    assert.deepEqual(completion.gainPeaks().filter(value => value > 0.2), [0.28, 0.34, 0.4, 0.46]);
+    assert.equal(completion.gainPeaks().length, 8);
+    assert.ok(completion.mainNotes()[0].frequency < completion.mainNotes()[0].frequencyEnd, 'notes should glide upward');
   } finally {
     completion.teardown();
   }
@@ -470,7 +530,9 @@ test('chime gain is 2.25x the original levels after two 50 percent boosts', asyn
     failure.publish({ s1: { running: true } });
     failure.publish({ s1: { running: false, completionUnread: true, completionFailed: true } });
     await wait(450);
-    assert.deepEqual(failure.gainPeaks(), [0.2925, 0.2925]);
+    assertCloseArray(failure.mainNotes().map(note => note.frequencyEnd), [659.25, 523.25, 392]);
+    assert.deepEqual(failure.gainPeaks().filter(value => value > 0.2), [0.38, 0.34, 0.44]);
+    assert.equal(failure.gainPeaks().length, 6);
   } finally {
     failure.teardown();
   }
@@ -479,9 +541,45 @@ test('chime gain is 2.25x the original levels after two 50 percent boosts', asyn
   try {
     const result = await attention.sendTest();
     assert.equal(result.sound, true);
-    assert.deepEqual(attention.gainPeaks(), [0.27, 0.27, 0.27]);
+    assertCloseArray(attention.mainNotes().map(note => note.frequencyEnd), [880, 1108.73, 1318.51]);
+    assert.deepEqual(attention.gainPeaks().filter(value => value > 0.2), [0.32, 0.38, 0.46]);
+    assert.equal(attention.gainPeaks().length, 6);
   } finally {
     attention.teardown();
+  }
+});
+
+test('the taskbar badge counts pending and unread sessions and clears when handled', async () => {
+  const harness = new Harness();
+  try {
+    harness.runWarmup();
+    await wait(250);
+    harness.fetchCalls.length = 0;
+    harness.publish({
+      s1: { running: true, pendingInteraction: { key: 'approval:1', kind: 'approval', sessionId: 's1' } },
+      s2: { running: false, completionUnread: true },
+      s3: { running: true },
+      s4: {
+        running: true,
+        pendingInteraction: { key: 'question:2', kind: 'question', sessionId: 's4' },
+        completionUnread: true,
+      },
+    });
+    await wait(300);
+    assert.deepEqual(harness.lastBadgePayload(), { count: 3, description: '3 个会话需要处理' });
+    assert.equal(harness.badgeCalls().length, 1);
+
+    harness.publish({
+      s1: { running: true },
+      s2: { running: false },
+      s3: { running: true },
+      s4: { running: true },
+    });
+    await wait(300);
+    assert.deepEqual(harness.lastBadgePayload(), { count: 0, description: '' });
+    assert.equal(harness.badgeCalls().length, 2);
+  } finally {
+    harness.teardown();
   }
 });
 
@@ -495,7 +593,7 @@ test('pending approvals, questions, plan reviews, and unknown requests each aler
     assert.equal(harness.notifications[0].title, '需要你批准操作');
     assert.match(harness.notifications[0].options.body, /会话：修复登录问题/);
     assert.equal(harness.notifications[0].options.tag, 'dsh-task-alerts:s1:pending:approval');
-    assert.equal(harness.noteCount(), 3);
+    assert.equal(harness.noteCount(), 6);
 
     harness.publish({ s1: { running: true, pendingInteraction: { key: 'approval:1', kind: 'approval', sessionId: 's1' } } });
     await wait(40);
@@ -550,7 +648,7 @@ test('the test button alerts even in the foreground and explains permission fail
     assert.equal(harness.notifications[0].title, '桌面提醒测试');
     assert.equal(harness.notifications[0].options.tag, 'dsh-task-alerts:test:test');
     assert.equal(harness.notifications[0].options.silent, true);
-    assert.equal(harness.noteCount(), 3);
+    assert.equal(harness.noteCount(), 6);
   } finally {
     harness.teardown();
   }
@@ -611,7 +709,7 @@ test('automatic alerts never request permission on their own', async () => {
     await wait(450);
     assert.equal(harness.permissionRequests, 0);
     assert.equal(harness.notifications.length, 0);
-    assert.equal(harness.noteCount(), 2, 'the local chime still plays when system notifications are unavailable');
+    assert.equal(harness.noteCount(), 8, 'the local chime still plays when system notifications are unavailable');
   } finally {
     harness.teardown();
   }
@@ -628,6 +726,7 @@ test('English copy is used when the application language is English', async () =
     assert.equal(harness.notifications[0].title, 'Task finished');
     assert.match(harness.notifications[0].options.body, /Session: Long refactor task/);
     assert.match(harness.notifications[0].options.body, /The task has ended/);
+    assert.deepEqual(harness.lastBadgePayload(), { count: 1, description: '1 task(s) need attention' });
   } finally {
     harness.teardown();
   }
@@ -669,6 +768,7 @@ test('unloading removes listeners, closes resources, and stops future alerts', a
     assert.equal(audio.closed, true);
     assert.equal(harness.listenerCount(), 0);
     assert.equal(harness.subscribers.size, 0);
+    assert.equal(harness.localeSubscribers.size, 0);
 
     harness.publish({ s1: { running: true } });
     harness.publish({ s1: { running: false, completionUnread: true } });
