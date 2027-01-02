@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     const AUDIO_RESUME_WAIT_MS = 180;
     const MAX_SESSION_TITLE = 80;
     const BADGE_ROUTE = '/task-alerts/badge';
-    const BADGE_DEBOUNCE_MS = 150;
+    const BADGE_DEBOUNCE_MS = 100;
     const BADGE_RETRY_MS = 2000;
 
     const en = {
@@ -462,9 +462,22 @@ window.__ModuleLoader__.load({
         }
 
         function attentionCount() {
+          // Match the sidebar's visible-session rules: archived, subagent, side, blank,
+          // and unknown rows are not actionable and must not keep the badge stuck.
+          const rows = ctx.sessions.list.getSnapshot().byId;
+          const workspaces = ctx.get('workspaces');
+          const archived = workspaces !== undefined && workspaces.list !== undefined
+            ? workspaces.list.getSnapshot().archivedSessionIds
+            : undefined;
           let count = 0;
-          for (const state of status.getSnapshot().values()) {
-            if (state.pendingInteraction !== undefined || state.completionUnread === true) count += 1;
+          for (const [sessionId, state] of status.getSnapshot()) {
+            if (state.pendingInteraction === undefined && state.completionUnread !== true) continue;
+            const row = rows[sessionId];
+            if (row === undefined) continue;
+            if (row.origin === 'subagent' || row.origin === 'side') continue;
+            if (row.blank === true) continue;
+            if (Array.isArray(archived) && archived.includes(sessionId)) continue;
+            count += 1;
           }
           return count;
         }
@@ -598,6 +611,14 @@ window.__ModuleLoader__.load({
           window.addEventListener('keydown', unlockAudio, true);
           const unsubscribe = status.subscribe(onChange);
           const unsubscribeLocale = ctx.locale.subscribe(() => { scheduleBadgeSync(); });
+          const unsubscribeSessions = typeof ctx.sessions.list.subscribe === 'function'
+            ? ctx.sessions.list.subscribe(() => { scheduleBadgeSync(); })
+            : () => {};
+          const workspaces = ctx.get('workspaces');
+          const unsubscribeWorkspaces = workspaces !== undefined && workspaces.list !== undefined
+            && typeof workspaces.list.subscribe === 'function'
+            ? workspaces.list.subscribe(() => { scheduleBadgeSync(); })
+            : () => {};
           seed();
           scheduleBadgeSync();
           warmupTimer = window.setTimeout(() => {
@@ -616,6 +637,8 @@ window.__ModuleLoader__.load({
             completionTimers.clear();
             unsubscribe();
             unsubscribeLocale();
+            unsubscribeSessions();
+            unsubscribeWorkspaces();
             removeUnlockListeners();
             for (const notification of activeNotifications) {
               try {

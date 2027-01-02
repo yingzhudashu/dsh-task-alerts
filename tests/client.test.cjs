@@ -56,6 +56,9 @@ class Harness {
     this.openedSessions = [];
     this.fetchCalls = [];
     this.localeSubscribers = new Set();
+    this.archivedSessionIds = options.archivedSessionIds || [];
+    this.workspaceSubscribers = new Set();
+    this.sessionListSubscribers = new Set();
 
     const harness = this;
     this.status = {
@@ -245,6 +248,10 @@ class Harness {
           getSnapshot() {
             return { byId: harness.rows };
           },
+          subscribe(listener) {
+            harness.sessionListSubscribers.add(listener);
+            return () => { harness.sessionListSubscribers.delete(listener); };
+          },
         },
       },
       slots: {
@@ -261,7 +268,19 @@ class Harness {
         if (name === 'uiWorkspace') {
           return { openSession(id) { harness.openedSessions.push(id); } };
         }
+        if (name === 'workspaces') return harness.workspaces;
         return undefined;
+      },
+    };
+    this.workspaces = {
+      list: {
+        getSnapshot() {
+          return { archivedSessionIds: harness.archivedSessionIds };
+        },
+        subscribe(listener) {
+          harness.workspaceSubscribers.add(listener);
+          return () => { harness.workspaceSubscribers.delete(listener); };
+        },
       },
     };
     this.ctx = ctx;
@@ -550,7 +569,14 @@ test('chime melodies have rising or falling pitch, varied peaks, and an octave h
 });
 
 test('the taskbar badge counts pending and unread sessions and clears when handled', async () => {
-  const harness = new Harness();
+  const harness = new Harness({
+    rows: {
+      s1: { title: '待审批' },
+      s2: { title: '未读完成' },
+      s3: { title: '运行中' },
+      s4: { title: '待回答' },
+    },
+  });
   try {
     harness.runWarmup();
     await wait(250);
@@ -578,6 +604,43 @@ test('the taskbar badge counts pending and unread sessions and clears when handl
     await wait(300);
     assert.deepEqual(harness.lastBadgePayload(), { count: 0, description: '' });
     assert.equal(harness.badgeCalls().length, 2);
+  } finally {
+    harness.teardown();
+  }
+});
+
+test('the taskbar badge ignores archived, subagent, side, blank, and unknown sessions', async () => {
+  const harness = new Harness({
+    rows: {
+      visible: { title: '可见' },
+      archived: { title: '已归档' },
+      subagent: { title: '子代理', origin: 'subagent' },
+      side: { title: '旁支', origin: 'side' },
+      blank: { title: '空白', blank: true },
+      rewind: { title: '回退', origin: 'rewind' },
+    },
+    archivedSessionIds: ['archived'],
+  });
+  try {
+    harness.runWarmup();
+    await wait(250);
+    harness.fetchCalls.length = 0;
+    harness.publish({
+      visible: { running: false, completionUnread: true },
+      archived: { running: false, completionUnread: true },
+      subagent: { running: true, pendingInteraction: { key: 'a', kind: 'approval', sessionId: 'subagent' } },
+      side: { running: false, completionUnread: true },
+      blank: { running: false, completionUnread: true },
+      rewind: { running: false, completionUnread: true },
+      missing: { running: false, completionUnread: true },
+    });
+    await wait(300);
+    assert.deepEqual(harness.lastBadgePayload(), { count: 2, description: '2 个会话需要处理' });
+
+    harness.archivedSessionIds = ['archived', 'rewind'];
+    for (const listener of [...harness.workspaceSubscribers]) listener();
+    await wait(300);
+    assert.deepEqual(harness.lastBadgePayload(), { count: 1, description: '1 个会话需要处理' });
   } finally {
     harness.teardown();
   }

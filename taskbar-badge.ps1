@@ -222,7 +222,7 @@ try {
       }
     }
 
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 200
   }
 } finally {
   if ($hwnd -ne [IntPtr]::Zero -and [DshTaskbarBadge]::IsWindow($hwnd)) {

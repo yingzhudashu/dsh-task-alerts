@@ -1,6 +1,6 @@
 {
   "name": "@local/task-alerts",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Desktop notifications, a dynamic chime, and a taskbar badge count for finished tasks and requests that need you",
   "type": "module",

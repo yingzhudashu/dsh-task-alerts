@@ -27,7 +27,7 @@ DSH 桌面版会自动允许通知权限。在普通浏览器中使用时，请�
 - 任务完成提醒会等待约 0.35 秒确认最终状态，再发送；这段时间内如果任务重新启动，就不会发送。
 - 同一个待处理请求只提醒一次；新请求替换旧请求时会再次提醒。
 - 正常结束使用上行四音琶音（音量逐音增强），失败使用下行三音，待处理请求和测试使用上行三音脉冲；每个音带高八度泛音和短促上滑音，音量有明显起伏。
-- 任务栏角标数字是“需要处理的会话数”：有等待批准、等待回答、等待审阅，或任务结束/失败后尚未查看的会话，同一会话只计一次；超过 99 显示 `99+`。
+- 任务栏角标数字是“需要处理的会话数”：有等待批准、等待回答、等待审阅，或任务结束/失败后尚未查看的会话，同一会话只计一次；超过 99 显示 `99+`。只统计侧边栏可见的会话，已归档、子代理、旁支、空白会话不会计入，也不会让角标卡住。
 - 任务栏角标通过 Windows 原生任务栏接口绘制，不需要额外安装软件；DSH 使用系统自带的 Windows PowerShell 运行角标辅助进程。
 - 如果浏览器阻止了提示音，系统通知会改用默认提示音。
 - 测试按钮会分别反馈“通知已发送”和“提示音是否被阻止”；若声音被阻止，先在窗口内点击一次启用声音后重试。
@@ -58,6 +58,6 @@ Repository: <https://github.com/yingzhudashu/dsh-task-alerts>
 
 Install by cloning this repository and adding its root directory as a local plugin from **Plugins → Add plugin** in DeepSeek Harness Desktop `0.4.0-rc.2` or a compatible version. Run `node tests/client.test.cjs` for the test suite.
 
-Use **Settings → General → Notifications → Desktop task alerts → Send test alert** to verify notifications and sound. Automatic alerts only fire while the page is hidden or the window is unfocused, and DSH must remain running (it can stay in the system tray). The taskbar badge counts unique sessions with a pending approval/question/plan review or an unread completion, shows `99+` above 99, and clears when everything is handled. It is Windows-only and uses the built-in Windows PowerShell helper; its log is at `%TEMP%\dsh-task-alerts-badge.log`. The plugin reads local session state only; system notification and sound settings still apply.
+Use **Settings → General → Notifications → Desktop task alerts → Send test alert** to verify notifications and sound. Automatic alerts only fire while the page is hidden or the window is unfocused, and DSH must remain running (it can stay in the system tray). The taskbar badge counts unique visible sessions with a pending approval/question/plan review or an unread completion, shows `99+` above 99, and clears when everything is handled; archived, subagent, side, blank, and unknown rows are ignored so hidden sessions cannot keep the badge stuck. It is Windows-only and uses the built-in Windows PowerShell helper; its log is at `%TEMP%\dsh-task-alerts-badge.log`. The plugin reads local session state only; system notification and sound settings still apply.
 
 The test row reports separately when the notification was sent but the browser blocked the chime; click once inside the window to enable sound and try again.
